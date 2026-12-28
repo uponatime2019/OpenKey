@@ -30,6 +30,7 @@ redistribute your new version, it MUST be open source.
 #include <stdlib.h>
 #include <malloc.h>
 #include <memory.h>
+#include <string.h>
 #include <tchar.h>
 #include <string>
 #include <vector>
@@ -59,6 +60,8 @@ extern wchar_t _logBuffer[1024];
 #define APP_CLASS _T("OpenKeyVietnameseInputMethod")
 
 extern void saveSmartSwitchKeyData();
+extern bool isRemoteDesktopForeground();
+extern void forceDisableOnRemoteDesktopIfNeeded();
 
 extern int vUILanguage; //0: English, 1: Vietnamese
 extern int vLanguage;

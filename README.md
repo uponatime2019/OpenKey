@@ -9,6 +9,7 @@ Bộ gõ tiếng Việt **siêu đơn giản** cho Windows: chạy ở khay hệ
 - **Bấm chuột trái** vào biểu tượng ở khay hệ thống để bật/tắt gõ tiếng Việt.
 - **Bấm chuột phải** (hoặc nháy đúp) để mở cửa sổ cài đặt.
 - Hoặc dùng **phím tắt** để chuyển nhanh giữa tiếng Việt và tiếng Anh.
+- Khi cửa sổ **Windows Remote Desktop** (mstsc, Microsoft Remote Desktop / Windows App) được focus, OpenKey luôn tự động tắt gõ tiếng Việt để bàn phím được chuyển nguyên vẹn vào phiên remote.
 
 ## Cài đặt
 

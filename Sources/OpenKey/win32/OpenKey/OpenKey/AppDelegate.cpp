@@ -113,6 +113,9 @@ int AppDelegate::run(HINSTANCE hInstance) {
 	SystemTrayHelper::createSystemTrayIcon(hInstance);
 	SystemTrayHelper::updateData();
 
+	// Always start in English when Windows Remote Desktop is focused
+	forceDisableOnRemoteDesktopIfNeeded();
+
 	MessageBeep(MB_OK);
 
 	//check update
@@ -203,6 +206,10 @@ void AppDelegate::onDefaultConfig() {
 }
 
 void AppDelegate::onToggleVietnamese() {
+	if (isRemoteDesktopForeground()) {
+		forceDisableOnRemoteDesktopIfNeeded();
+		return;
+	}
 	APP_SET_DATA(vLanguage, vLanguage ? 0 : 1);
 	if (mainDialog) {
 		mainDialog->fillData();

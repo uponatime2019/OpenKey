@@ -67,9 +67,56 @@ static bool _hasJustUsedHotKey = false;
 static INPUT backspaceEvent[2];
 static INPUT keyEvent[2];
 
+static const char* _remoteDesktopApps[] = {
+	"mstsc.exe",            // Remote Desktop Connection (built into Windows)
+	"msrdc.exe",            // Microsoft Remote Desktop / Windows App
+	"rdclient.exe",         // Remote Desktop (Microsoft Store)
+	"rdclient.windows.exe", // Remote Desktop (Microsoft Store, newer)
+	"rdclientradc.exe",     // Remote Desktop client
+	"windowsapp.exe",       // Windows App (Remote Desktop)
+};
+
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
+
+static bool isRemoteDesktopApp(const string& exeName) {
+	for (const char* app : _remoteDesktopApps) {
+		if (_stricmp(exeName.c_str(), app) == 0)
+			return true;
+	}
+	return false;
+}
+
+bool isRemoteDesktopForeground() {
+	if (isRemoteDesktopApp(OpenKeyHelper::getFrontMostAppExecuteName()))
+		return true;
+
+	// Remote Desktop clients can host the session in a known window class,
+	// including when embedded in another process.
+	HWND hWnd = GetForegroundWindow();
+	if (hWnd != NULL) {
+		TCHAR className[64] = { 0 };
+		if (GetClassName(hWnd, className, _countof(className)) > 0) {
+			if (_tcsicmp(className, _T("TscShellContainerClass")) == 0 ||
+				_tcsicmp(className, _T("IHWindowClass")) == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void forceDisableOnRemoteDesktopIfNeeded() {
+	vTempOffEngine(false);
+	if (vLanguage != 0) {
+		vLanguage = 0;
+		if (AppDelegate::getInstance()) {
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
+		}
+	}
+	startNewSession();
+}
 
 void OpenKeyFree() {
 	UnhookWindowsHookEx(hMouseHook);
@@ -421,6 +468,10 @@ bool checkHotKey(int hotKeyData, bool checkKeyCode = true) {
 }
 
 void switchLanguage() {
+	if (isRemoteDesktopForeground()) {
+		forceDisableOnRemoteDesktopIfNeeded();
+		return;
+	}
 	if (vLanguage == 0)
 		vLanguage = 1;
 	else
@@ -515,6 +566,19 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	keyboardData = (KBDLLHOOKSTRUCT *)lParam;
 	//ignore my event
 	if (keyboardData->dwExtraInfo != 0) {
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
+	// Always let Remote Desktop receive keys untouched (English mode)
+	if (isRemoteDesktopForeground()) {
+		if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+			SetModifierMask((Uint16)keyboardData->vkCode);
+		} else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
+			UnsetModifierMask((Uint16)keyboardData->vkCode);
+		}
+		_lastFlag = _flag;
+		_keycode = 0;
+		_hasJustUsedHotKey = false;
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 	
@@ -694,6 +758,12 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 }
 
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
+	// Always disable Vietnamese typing when Windows Remote Desktop has focus
+	if (isRemoteDesktopForeground()) {
+		forceDisableOnRemoteDesktopIfNeeded();
+		return;
+	}
+
 	//smart switch key
 	if (vUseSmartSwitchKey || vRememberCode) {
 		string& exe = OpenKeyHelper::getFrontMostAppExecuteName();
