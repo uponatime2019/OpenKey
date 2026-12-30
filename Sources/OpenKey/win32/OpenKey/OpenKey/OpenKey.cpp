@@ -76,9 +76,16 @@ static const char* _remoteDesktopApps[] = {
 	"windowsapp.exe",       // Windows App (Remote Desktop)
 };
 
+static bool _inRemoteDesktop = false;
+static int _languageBeforeRemoteDesktop = 1;
+static HWND _lastRdpCheckHwnd = NULL;
+static DWORD _lastRdpCheckPid = 0;
+static bool _lastRdpCheckResult = false;
+
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
+static void handleForegroundAppChanged();
 
 static bool isRemoteDesktopApp(const string& exeName) {
 	for (const char* app : _remoteDesktopApps) {
@@ -89,25 +96,66 @@ static bool isRemoteDesktopApp(const string& exeName) {
 }
 
 bool isRemoteDesktopForeground() {
-	if (isRemoteDesktopApp(OpenKeyHelper::getFrontMostAppExecuteName()))
-		return true;
-
-	// Remote Desktop clients can host the session in a known window class,
-	// including when embedded in another process.
 	HWND hWnd = GetForegroundWindow();
-	if (hWnd != NULL) {
+	if (hWnd == NULL) {
+		return false;
+	}
+
+	DWORD pid = 0;
+	GetWindowThreadProcessId(hWnd, &pid);
+	if (hWnd == _lastRdpCheckHwnd && pid == _lastRdpCheckPid) {
+		return _lastRdpCheckResult;
+	}
+
+	bool isRdp = false;
+	if (pid != 0) {
+		HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+		if (proc != NULL) {
+			TCHAR exePath[1024] = { 0 };
+			DWORD pathLen = _countof(exePath);
+			if (QueryFullProcessImageName(proc, 0, exePath, &pathLen) ||
+				GetProcessImageFileName(proc, exePath, _countof(exePath)) > 0) {
+				LPCTSTR slash = _tcsrchr(exePath, '\\');
+				LPCTSTR exeName = slash ? slash + 1 : exePath;
+				int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, exeName, (int)lstrlen(exeName), NULL, 0, NULL, NULL);
+				if (sizeNeeded > 0) {
+					string exeNameUtf8(sizeNeeded, 0);
+					WideCharToMultiByte(CP_UTF8, 0, exeName, (int)lstrlen(exeName), &exeNameUtf8[0], sizeNeeded, NULL, NULL);
+					if (isRemoteDesktopApp(exeNameUtf8)) {
+						isRdp = true;
+					}
+				}
+			}
+			CloseHandle(proc);
+		}
+	}
+
+	if (!isRdp) {
+		// Remote Desktop clients can host the session in a known window class,
+		// including when embedded in another process.
 		TCHAR className[64] = { 0 };
 		if (GetClassName(hWnd, className, _countof(className)) > 0) {
 			if (_tcsicmp(className, _T("TscShellContainerClass")) == 0 ||
 				_tcsicmp(className, _T("IHWindowClass")) == 0) {
-				return true;
+				isRdp = true;
 			}
 		}
 	}
-	return false;
+
+	_lastRdpCheckHwnd = hWnd;
+	_lastRdpCheckPid = pid;
+	_lastRdpCheckResult = isRdp;
+	return isRdp;
 }
 
 void forceDisableOnRemoteDesktopIfNeeded() {
+	if (!isRemoteDesktopForeground()) {
+		return;
+	}
+	if (!_inRemoteDesktop) {
+		_languageBeforeRemoteDesktop = vLanguage;
+		_inRemoteDesktop = true;
+	}
 	vTempOffEngine(false);
 	if (vLanguage != 0) {
 		vLanguage = 0;
@@ -165,7 +213,7 @@ void OpenKeyInit() {
 	APP_GET_DATA(vShowOnStartUp, 1);
 	APP_GET_DATA(vRunWithWindows, 1);
 	OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
-	APP_GET_DATA(vUseSmartSwitchKey, 1);
+	APP_SET_DATA(vUseSmartSwitchKey, 1);
 	APP_GET_DATA(vUpperCaseFirstChar, 0);
 	APP_GET_DATA(vAllowConsonantZFWJ, 0);
 	APP_GET_DATA(vTempOffSpelling, 0);
@@ -571,6 +619,9 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 
 	// Always let Remote Desktop receive keys untouched (English mode)
 	if (isRemoteDesktopForeground()) {
+		if (!_inRemoteDesktop || vLanguage != 0) {
+			forceDisableOnRemoteDesktopIfNeeded();
+		}
 		if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
 			SetModifierMask((Uint16)keyboardData->vkCode);
 		} else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
@@ -580,6 +631,9 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		_keycode = 0;
 		_hasJustUsedHotKey = false;
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+	if (_inRemoteDesktop) {
+		handleForegroundAppChanged();
 	}
 	
 	//ignore if IME pad is open when typing Japanese/Chinese...
@@ -757,39 +811,62 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
 }
 
-VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
+static void handleForegroundAppChanged() {
 	// Always disable Vietnamese typing when Windows Remote Desktop has focus
 	if (isRemoteDesktopForeground()) {
 		forceDisableOnRemoteDesktopIfNeeded();
 		return;
 	}
 
+	int prevLanguage = vLanguage;
+	bool leftRemoteDesktop = false;
+	if (_inRemoteDesktop) {
+		_inRemoteDesktop = false;
+		vLanguage = _languageBeforeRemoteDesktop;
+		leftRemoteDesktop = true;
+	}
+
 	//smart switch key
 	if (vUseSmartSwitchKey || vRememberCode) {
 		string& exe = OpenKeyHelper::getFrontMostAppExecuteName();
-		if (exe.compare("explorer.exe") == 0) //dont apply with windows explorer
-			return;
-		_languageTemp = getAppInputMethodStatus(exe, vLanguage | (vCodeTable << 1));
+		if (exe.compare("explorer.exe") != 0 && exe.compare("UnknownProgram") != 0) {
+			_languageTemp = getAppInputMethodStatus(exe, vLanguage | (vCodeTable << 1));
+			vTempOffEngine(false);
+			if (vUseSmartSwitchKey) {
+				if (_languageTemp != -1) {
+					vLanguage = _languageTemp & 0x01;
+				} else {
+					saveSmartSwitchKeyData();
+				}
+			}
+			startNewSession();
+			if (vRememberCode && (_languageTemp >> 1) != vCodeTable) { //for remember table code feature
+				if (_languageTemp != -1) {
+					AppDelegate::getInstance()->onTableCode(_languageTemp >> 1);
+				} else {
+					saveSmartSwitchKeyData();
+				}
+			}
+			if (vSupportMetroApp && exe.compare("ApplicationFrameHost.exe") == 0) {//Metro App
+				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
+				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
+			}
+		} else if (leftRemoteDesktop) {
+			vTempOffEngine(false);
+			startNewSession();
+		}
+	} else if (leftRemoteDesktop) {
 		vTempOffEngine(false);
-		if (vUseSmartSwitchKey && (_languageTemp & 0x01) != vLanguage) {
-			if (_languageTemp != -1) {
-				vLanguage = _languageTemp;
-				AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
-			} else {
-				saveSmartSwitchKeyData();
-			}
-		}
 		startNewSession();
-		if (vRememberCode && (_languageTemp >> 1) != vCodeTable) { //for remember table code feature
-			if (_languageTemp != -1) {
-				AppDelegate::getInstance()->onTableCode(_languageTemp >> 1);
-			} else {
-				saveSmartSwitchKeyData();
-			}
-		}
-		if (vSupportMetroApp && exe.compare("ApplicationFrameHost.exe") == 0) {//Metro App
-			SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
-			SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
+	}
+
+	if (vLanguage != prevLanguage) {
+		if (AppDelegate::getInstance()) {
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
 		}
 	}
+}
+
+VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
+	handleForegroundAppChanged();
 }

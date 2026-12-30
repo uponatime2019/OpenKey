@@ -123,19 +123,33 @@ LPTSTR OpenKeyHelper::getExecutePath() {
 
 string& OpenKeyHelper::getFrontMostAppExecuteName() {
 	_tempWnd = GetForegroundWindow();
+	if (_tempWnd == NULL) {
+		return _unknownProgram;
+	}
+	_tempProcessId = 0;
 	GetWindowThreadProcessId(_tempWnd, &_tempProcessId);
+	if (_tempProcessId == 0) {
+		return _unknownProgram;
+	}
 	if (_tempProcessId == _cacheProcessId) {
 		return _exeNameUtf8;
 	}
-	_cacheProcessId = _tempProcessId;
-	_proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, _tempProcessId);
-	GetProcessImageFileName((HMODULE)_proc, _exePath, 1024);
-	CloseHandle(_proc);
+	_exePath[0] = 0;
+	_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, _tempProcessId);
+	if (_proc != NULL) {
+		DWORD pathLen = _countof(_exePath);
+		if (!QueryFullProcessImageName(_proc, 0, _exePath, &pathLen)) {
+			GetProcessImageFileName(_proc, _exePath, _countof(_exePath));
+		}
+		CloseHandle(_proc);
+	}
 	
-	if (wcscmp(_exePath, _T("")) == 0) {
+	if (_exePath[0] == 0) {
 		return _unknownProgram;
 	}
-	_exeName = _tcsrchr(_exePath, '\\') + 1;
+	_cacheProcessId = _tempProcessId;
+	LPCTSTR slash = _tcsrchr(_exePath, '\\');
+	_exeName = slash ? slash + 1 : _exePath;
 	if (wcscmp(_exeName, _T("OpenKey64.exe")) == 0 ||
 		wcscmp(_exeName, _T("OpenKey32.exe")) == 0 || 
 		wcscmp(_exeName, _T("explorer.exe")) == 0) {
